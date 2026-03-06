@@ -1,0 +1,588 @@
+<!DOCTYPE html>
+<html lang="ru">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ragdoll Sandbox 3D</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box
+        }
+
+        body {
+            overflow: hidden;
+            background: #0a0a0f;
+            font-family: 'Segoe UI', Arial, sans-serif
+        }
+
+        canvas#game {
+            display: block;
+            cursor: crosshair
+        }
+
+        #crosshair {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            width: 24px;
+            height: 24px;
+            pointer-events: none;
+            z-index: 10
+        }
+
+        #crosshair::before,
+        #crosshair::after {
+            content: '';
+            position: absolute;
+            background: rgba(255, 255, 255, .7);
+            border-radius: 1px
+        }
+
+        #crosshair::before {
+            left: 50%;
+            top: 0;
+            width: 2px;
+            height: 100%;
+            transform: translateX(-50%)
+        }
+
+        #crosshair::after {
+            top: 50%;
+            left: 0;
+            height: 2px;
+            width: 100%;
+            transform: translateY(-50%)
+        }
+
+        #hud {
+            position: fixed;
+            bottom: 16px;
+            left: 16px;
+            color: rgba(255, 255, 255, .45);
+            font-size: 12px;
+            line-height: 1.6;
+            pointer-events: none;
+            z-index: 10;
+            text-shadow: 0 1px 3px rgba(0, 0, 0, .8)
+        }
+
+        #hud kbd {
+            background: rgba(255, 255, 255, .1);
+            border: 1px solid rgba(255, 255, 255, .12);
+            border-radius: 3px;
+            padding: 0 5px;
+            font-size: 11px
+        }
+
+        #weapon-hud {
+            position: fixed;
+            bottom: 16px;
+            right: 16px;
+            color: rgba(255, 255, 255, .6);
+            font-size: 14px;
+            pointer-events: none;
+            z-index: 10;
+            text-align: right;
+            text-shadow: 0 1px 3px rgba(0, 0, 0, .8)
+        }
+
+        #mode-hud {
+            position: fixed;
+            top: 16px;
+            left: 16px;
+            color: rgba(255, 255, 255, .4);
+            font-size: 13px;
+            pointer-events: none;
+            z-index: 10
+        }
+
+        #counter {
+            position: fixed;
+            top: 16px;
+            right: 16px;
+            color: rgba(255, 255, 255, .4);
+            font-size: 13px;
+            pointer-events: none;
+            z-index: 10
+        }
+
+        #interact-prompt {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, 40px);
+            color: #aaffaa;
+            font-size: 18px;
+            pointer-events: none;
+            z-index: 10;
+            text-shadow: 0 0 8px rgba(100, 255, 100, .4);
+            display: none
+        }
+
+        #map-overlay {
+            position: fixed;
+            inset: 0;
+            background: rgba(0, 0, 0, .88);
+            display: none;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            z-index: 80
+        }
+
+        #map-overlay.active {
+            display: flex
+        }
+
+        #map-canvas {
+            border: 2px solid rgba(80, 160, 80, .4);
+            cursor: crosshair;
+            border-radius: 4px
+        }
+
+        #map-info {
+            color: rgba(180, 220, 180, .6);
+            font-size: 13px;
+            margin-top: 10px
+        }
+    </style>
+</head>
+
+<body>
+    <div id="crosshair"></div>
+    <div id="mode-hud">FPS Mode</div>
+    <div id="counter">Ragdolls: 0</div>
+    <div id="weapon-hud">1 — Автомат</div>
+    <div id="interact-prompt">Нажмите [E] для управления РСЗО</div>
+    <div id="hud">
+        <kbd>WASD</kbd> ходьба <kbd>Space</kbd> прыжок <kbd>V</kbd> камера<br>
+        <kbd>1</kbd> автомат <kbd>2</kbd> пушка <kbd>G</kbd> спавн<br>
+        <kbd>ЛКМ</kbd> огонь <kbd>ПКМ</kbd> взрыв
+    </div>
+    <div id="map-overlay"><canvas id="map-canvas" width="560" height="560"></canvas>
+        <div id="map-info">ЛКМ — выбрать цель | ESC — отмена</div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/cannon@0.6.2/build/cannon.min.js"></script>
+    <script>
+        const C = {
+            walkSpeed: 7, sprintMul: 2, jumpVel: 6.5, gravity: 18,
+            lookSens: .002, flySpeed: 18, flySprintMul: 3,
+            spawnDist: 5, maxRagdolls: 20,
+            projSpeed: 80, projMass: 5, projRadius: .15, projImpact: 600, projLife: 5,
+            rifleImpulse: 25, rifleRate: 90,
+            explForce: 45, explRadius: 8,
+            rocketForce: 90, rocketRadius: 14, rocketCount: 8, rocketDelay: 200,
+            artPos: { x: 22, y: 0, z: 22 }, artInteractDist: 5,
+            mapSize: 180,
+        };
+
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x0a0a18);
+        scene.fog = new THREE.Fog(0x0a0a18, 40, 140);
+        const camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, .1, 300);
+        camera.position.set(0, 2.5, 8);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(innerWidth, innerHeight);
+        renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.1;
+        renderer.domElement.id = 'game';
+        document.body.prepend(renderer.domElement);
+
+        const sun = new THREE.DirectionalLight(0xffeedd, 1.8);
+        sun.position.set(15, 30, 10); sun.castShadow = true;
+        sun.shadow.mapSize.set(2048, 2048);
+        sun.shadow.camera.left = -50; sun.shadow.camera.right = 50;
+        sun.shadow.camera.top = 50; sun.shadow.camera.bottom = -50;
+        sun.shadow.camera.far = 120;
+        scene.add(sun, new THREE.AmbientLight(0x334466, .6), new THREE.HemisphereLight(0x445588, 0x222211, .5));
+
+        const gndMesh = new THREE.Mesh(new THREE.PlaneGeometry(300, 300), new THREE.MeshStandardMaterial({ color: 0x181822, roughness: .85 }));
+        gndMesh.rotation.x = -Math.PI / 2; gndMesh.receiveShadow = true; scene.add(gndMesh);
+        const grid = new THREE.GridHelper(300, 120, 0x2a2a40, 0x1a1a2a); grid.position.y = .01; scene.add(grid);
+
+        const world = new CANNON.World();
+        world.gravity.set(0, -C.gravity, 0);
+        world.broadphase = new CANNON.NaiveBroadphase();
+        world.solver.iterations = 10;
+        const gndBody = new CANNON.Body({ mass: 0 });
+        gndBody.addShape(new CANNON.Plane());
+        gndBody.quaternion.setFromAxisAngle(new CANNON.Vec3(1, 0, 0), -Math.PI / 2);
+        world.addBody(gndBody);
+        const defMat = new CANNON.Material('def');
+        world.addContactMaterial(new CANNON.ContactMaterial(defMat, defMat, { friction: .6, restitution: .3 }));
+        world.defaultContactMaterial.friction = .6;
+        world.defaultContactMaterial.restitution = .3;
+
+        const syncPairs = []; const ragdolls = []; const projectiles = []; const activeRockets = [];
+
+        const M = {
+            skin: new THREE.MeshStandardMaterial({ color: 0xd4a574, roughness: .7 }),
+            torso: new THREE.MeshStandardMaterial({ color: 0x2255aa, roughness: .55 }),
+            legs: new THREE.MeshStandardMaterial({ color: 0x28283a, roughness: .7 }),
+            proj: new THREE.MeshStandardMaterial({ color: 0xff2233, roughness: .15, metalness: .85, emissive: 0x881122, emissiveIntensity: .5 }),
+            olive: new THREE.MeshStandardMaterial({ color: 0x3a4a2a, roughness: .7 }),
+            dkGray: new THREE.MeshStandardMaterial({ color: 0x2a2a2a, roughness: .6 }),
+            rocket: new THREE.MeshStandardMaterial({ color: 0x4a4a3a, roughness: .5, metalness: .3 }),
+        };
+
+        const playerBody = new CANNON.Body({ mass: 80, material: defMat });
+        playerBody.addShape(new CANNON.Sphere(.4));
+        playerBody.position.set(0, 2, 8);
+        playerBody.linearDamping = .05;
+        playerBody.fixedRotation = true;
+        playerBody.updateMassProperties();
+        world.addBody(playerBody);
+
+        let fpsMode = true, yaw = 0, pitch = 0, pointerLocked = false;
+        let currentWeapon = 1, mouseDown = false, lastShotTime = 0, mapOpen = false;
+
+        function updateCameraFPS() {
+            camera.quaternion.setFromEuler(new THREE.Euler(pitch, yaw, 0, 'YXZ'));
+            camera.position.set(playerBody.position.x, playerBody.position.y + .5, playerBody.position.z);
+        }
+        function updateCameraFly(dt) {
+            camera.quaternion.setFromEuler(new THREE.Euler(pitch, yaw, 0, 'YXZ'));
+            const sp = C.flySpeed * (keys.ShiftLeft ? C.flySprintMul : 1) * dt;
+            const f = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+            const r = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+            if (keys.KeyW) camera.position.addScaledVector(f, sp);
+            if (keys.KeyS) camera.position.addScaledVector(f, -sp);
+            if (keys.KeyD) camera.position.addScaledVector(r, sp);
+            if (keys.KeyA) camera.position.addScaledVector(r, -sp);
+            if (keys.KeyE) camera.position.y += sp;
+            if (keys.KeyQ) camera.position.y -= sp;
+        }
+        function isGrounded() {
+            const from = new CANNON.Vec3(playerBody.position.x, playerBody.position.y, playerBody.position.z);
+            const to = new CANNON.Vec3(from.x, from.y - 1, from.z);
+            const r = new CANNON.RaycastResult();
+            world.raycastClosest(from, to, { collisionFilterMask: -1 }, r);
+            return r.hasHit && r.distance < .65;
+        }
+        function updatePlayerFPS(dt) {
+            const sp = C.walkSpeed * (keys.ShiftLeft ? C.sprintMul : 1);
+            const f = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+            f.y = 0; f.normalize();
+            const r = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+            r.y = 0; r.normalize();
+            let mx = 0, mz = 0;
+            if (keys.KeyW) { mx += f.x; mz += f.z }
+            if (keys.KeyS) { mx -= f.x; mz -= f.z }
+            if (keys.KeyD) { mx += r.x; mz += r.z }
+            if (keys.KeyA) { mx -= r.x; mz -= r.z }
+            const len = Math.sqrt(mx * mx + mz * mz);
+            if (len > .01) { mx = mx / len * sp; mz = mz / len * sp }
+            playerBody.velocity.x = mx;
+            playerBody.velocity.z = mz;
+            if (keys.Space && isGrounded()) playerBody.velocity.y = C.jumpVel;
+        }
+
+        function createRagdoll(pos) {
+            const parts = [], constraints = [];
+            function addP(type, sz, he, lp, mass, mat) {
+                const g = type === 'box' ? new THREE.BoxGeometry(sz[0], sz[1], sz[2]) : new THREE.SphereGeometry(sz[0], 14, 14);
+                const m = new THREE.Mesh(g, mat); m.castShadow = true; m.receiveShadow = true;
+                m.position.set(pos.x + lp[0], pos.y + lp[1], pos.z + lp[2]); scene.add(m);
+                const s = type === 'box' ? new CANNON.Box(new CANNON.Vec3(he[0], he[1], he[2])) : new CANNON.Sphere(sz[0]);
+                const b = new CANNON.Body({ mass, material: defMat }); b.addShape(s);
+                b.position.set(m.position.x, m.position.y, m.position.z);
+                b.linearDamping = .05; b.angularDamping = .2; world.addBody(b);
+                const p = { mesh: m, body: b }; syncPairs.push(p); parts.push(p); return b;
+            }
+            function addJ(a, b, pa, pb, ang, tw) {
+                const c = new CANNON.ConeTwistConstraint(a, b, {
+                    pivotA: new CANNON.Vec3(pa[0], pa[1], pa[2]), pivotB: new CANNON.Vec3(pb[0], pb[1], pb[2]),
+                    axisA: new CANNON.Vec3(0, 1, 0), axisB: new CANNON.Vec3(0, 1, 0),
+                    angle: ang, twistAngle: tw, maxForce: 1e6
+                });
+                world.addConstraint(c); constraints.push(c);
+            }
+            const hips = addP('box', [.30, .18, .20], [.15, .09, .10], [0, 0, 0], 8, M.torso);
+            const torso = addP('box', [.34, .40, .20], [.17, .20, .10], [0, .32, 0], 10, M.torso);
+            addJ(hips, torso, [0, .09, 0], [0, -.20, 0], .25, .35);
+            const head = addP('sphere', [.12], null, [0, .66, 0], 3, M.skin);
+            addJ(torso, head, [0, .20, 0], [0, -.12, 0], .5, .7);
+            [-1, 1].forEach(s => {
+                const x = s * .1;
+                const ul = addP('box', [.12, .36, .12], [.06, .18, .06], [x, -.30, 0], 5, M.legs);
+                addJ(hips, ul, [x, -.09, 0], [0, .18, 0], .8, .3);
+                const ll = addP('box', [.10, .36, .10], [.05, .18, .05], [x, -.66, 0], 4, M.legs);
+                addJ(ul, ll, [0, -.18, 0], [0, .18, 0], .08, .05);
+            });
+            [-1, 1].forEach(s => {
+                const x = s * .26;
+                const ua = addP('box', [.09, .30, .09], [.045, .15, .045], [x, .38, 0], 3, M.torso);
+                addJ(torso, ua, [s * .17, .16, 0], [0, .15, 0], 1, .8);
+                const la = addP('box', [.08, .26, .08], [.04, .13, .04], [x, .06, 0], 2, M.skin);
+                addJ(ua, la, [0, -.15, 0], [0, .13, 0], .08, .05);
+            });
+            const rd = {
+                parts, constraints, remove() {
+                    constraints.forEach(c => world.removeConstraint(c));
+                    parts.forEach(p => {
+                        world.removeBody(p.body); scene.remove(p.mesh); p.mesh.geometry.dispose();
+                        const i = syncPairs.indexOf(p); if (i !== -1) syncPairs.splice(i, 1);
+                    });
+                }
+            };
+            ragdolls.push(rd);
+            while (ragdolls.length > C.maxRagdolls) ragdolls.shift().remove();
+            document.getElementById('counter').textContent = 'Ragdolls: ' + ragdolls.length;
+            return rd;
+        }
+
+        function fireRifle() {
+            const o = new CANNON.Vec3(camera.position.x, camera.position.y, camera.position.z);
+            const d = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+            const e = new CANNON.Vec3(o.x + d.x * 200, o.y + d.y * 200, o.z + d.z * 200);
+            const r = new CANNON.RaycastResult();
+            world.raycastClosest(o, e, {}, r);
+            const hitPt = r.hasHit ? new THREE.Vector3(r.hitPointWorld.x, r.hitPointWorld.y, r.hitPointWorld.z)
+                : camera.position.clone().add(d.clone().multiplyScalar(200));
+            const lg = new THREE.BufferGeometry().setFromPoints([camera.position.clone().add(d.clone().multiplyScalar(.5)), hitPt]);
+            const lm = new THREE.LineBasicMaterial({ color: 0xffff44, transparent: true, opacity: .7 });
+            const ln = new THREE.Line(lg, lm); scene.add(ln);
+            setTimeout(() => { scene.remove(ln); lg.dispose(); lm.dispose() }, 60);
+            if (r.hasHit && r.body && r.body.mass > 0) {
+                const imp = new CANNON.Vec3(d.x * C.rifleImpulse, d.y * C.rifleImpulse, d.z * C.rifleImpulse);
+                r.body.applyImpulse(imp, r.hitPointWorld);
+            }
+        }
+        function fireCannon() {
+            const d = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+            const sp = camera.position.clone().add(d.clone().multiplyScalar(1.2));
+            const m = new THREE.Mesh(new THREE.SphereGeometry(C.projRadius, 12, 12), M.proj);
+            m.castShadow = true; m.position.copy(sp); scene.add(m);
+            const b = new CANNON.Body({ mass: C.projMass, material: defMat });
+            b.addShape(new CANNON.Sphere(C.projRadius));
+            b.position.set(sp.x, sp.y, sp.z);
+            b.velocity.set(d.x * C.projSpeed, d.y * C.projSpeed, d.z * C.projSpeed);
+            world.addBody(b);
+            const pr = { mesh: m, body: b }; syncPairs.push(pr);
+            b.addEventListener('collide', function h(e) {
+                if (e.body && e.body.mass > 0) {
+                    const fd = new CANNON.Vec3(d.x, d.y, d.z); fd.normalize(); fd.scale(C.projImpact, fd);
+                    e.body.applyImpulse(fd, e.contact.ri);
+                }
+                b.removeEventListener('collide', h); removeProj(pr);
+            });
+            projectiles.push({ pair: pr, born: performance.now() });
+        }
+        function removeProj(p) {
+            world.removeBody(p.body); scene.remove(p.mesh); p.mesh.geometry.dispose();
+            const i = syncPairs.indexOf(p); if (i !== -1) syncPairs.splice(i, 1);
+            const j = projectiles.findIndex(x => x.pair === p); if (j !== -1) projectiles.splice(j, 1);
+        }
+
+        function explodeAtCrosshair() {
+            const o = new CANNON.Vec3(camera.position.x, camera.position.y, camera.position.z);
+            const d = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+            const e = new CANNON.Vec3(o.x + d.x * 100, o.y + d.y * 100, o.z + d.z * 100);
+            const r = new CANNON.RaycastResult(); world.raycastClosest(o, e, {}, r);
+            if (!r.hasHit) return;
+            applyExplosion(r.hitPointWorld, C.explForce, C.explRadius);
+        }
+        function applyExplosion(center, force, radius) {
+            spawnExpVFX(center);
+            world.bodies.forEach(b => {
+                if (b.mass === 0 || b === playerBody) return;
+                const dx = b.position.x - center.x, dy = b.position.y - center.y, dz = b.position.z - center.z;
+                const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+                if (dist > radius || dist < .01) return;
+                const f = force * (1 - dist / radius);
+                b.applyImpulse(new CANNON.Vec3(dx / dist * f, (dy / dist + .5) * f, dz / dist * f), new CANNON.Vec3(0, 0, 0));
+            });
+        }
+        function spawnExpVFX(p) {
+            const g = new THREE.SphereGeometry(1, 12, 12);
+            const m = new THREE.MeshBasicMaterial({ color: 0xff8811, transparent: true, opacity: .5, side: THREE.DoubleSide });
+            const s = new THREE.Mesh(g, m); s.position.set(p.x, p.y, p.z); scene.add(s);
+            const t0 = performance.now();
+            (function a() {
+                const t = (performance.now() - t0) / 400; if (t >= 1) { scene.remove(s); g.dispose(); m.dispose(); return }
+                s.scale.setScalar(.3 + t * 8); m.opacity = .5 * (1 - t); requestAnimationFrame(a)
+            })();
+        }
+
+        const artGroup = new THREE.Group(); artGroup.position.set(C.artPos.x, 0, C.artPos.z); scene.add(artGroup);
+        const artBase = new THREE.Mesh(new THREE.BoxGeometry(2.5, 1, 4), M.olive); artBase.position.y = .7; artBase.castShadow = true; artGroup.add(artBase);
+        const artCab = new THREE.Mesh(new THREE.BoxGeometry(2, .8, 1.2), M.dkGray); artCab.position.set(0, 1.4, -1.2); artCab.castShadow = true; artGroup.add(artCab);
+        for (let z = -1.2; z <= 1.2; z += 1.2) {
+            for (let x of [-1.1, 1.1]) {
+                const w = new THREE.Mesh(new THREE.CylinderGeometry(.35, .35, .2, 12), M.dkGray);
+                w.rotation.z = Math.PI / 2; w.position.set(x, .35, z); artGroup.add(w);
+            }
+        }
+        const turretGrp = new THREE.Group(); turretGrp.position.set(0, 1.3, .6); artGroup.add(turretGrp);
+        turretGrp.add(new THREE.Mesh(new THREE.BoxGeometry(1.8, .3, 2), M.olive));
+        const launcherGrp = new THREE.Group(); launcherGrp.position.set(0, .3, 0); turretGrp.add(launcherGrp);
+        launcherGrp.add(new THREE.Mesh(new THREE.BoxGeometry(1.6, .15, 2.8), M.dkGray));
+        for (let row = 0; row < 2; row++)for (let col = 0; col < 4; col++) {
+            const t = new THREE.Mesh(new THREE.CylinderGeometry(.08, .08, 2.6, 8), M.dkGray);
+            t.rotation.x = Math.PI / 2; t.position.set(-.5 + col * .34, .15 + row * .22, 0); launcherGrp.add(t);
+        }
+        const artBody = new CANNON.Body({ mass: 0, material: defMat });
+        artBody.addShape(new CANNON.Box(new CANNON.Vec3(1.5, 1, 2.5)), new CANNON.Vec3(0, 1, 0));
+        artBody.position.set(C.artPos.x, 0, C.artPos.z); world.addBody(artBody);
+
+        let artState = 'idle', artTarget = null, aimProgress = 0, targetYaw = 0, targetElevation = 0;
+        let rocketsFired = 0, lastRocketTime = 0;
+
+        function updateArtillery(dt, now) {
+            if (artState === 'aiming') {
+                aimProgress += dt * .8; const t = Math.min(aimProgress, 1);
+                turretGrp.rotation.y = targetYaw * t;
+                launcherGrp.rotation.x = -targetElevation * t;
+                if (aimProgress >= 1.3) { artState = 'firing'; rocketsFired = 0; lastRocketTime = 0; }
+            }
+            if (artState === 'firing') {
+                if (rocketsFired >= C.rocketCount) { artState = 'cooldown'; setTimeout(() => { artState = 'idle' }, 2000); return; }
+                if (now - lastRocketTime > C.rocketDelay) { launchRocket(); rocketsFired++; lastRocketTime = now; }
+            }
+        }
+
+        const mapCanvas = document.getElementById('map-canvas');
+        const mapCtx = mapCanvas.getContext('2d');
+        function openMap() { mapOpen = true; document.getElementById('map-overlay').classList.add('active'); document.exitPointerLock(); drawMap(); }
+        function closeMap() { mapOpen = false; document.getElementById('map-overlay').classList.remove('active'); renderer.domElement.requestPointerLock(); }
+        function drawMap() {
+            const w = mapCanvas.width, h = mapCanvas.height, sc = w / C.mapSize;
+            const cx = C.artPos.x, cz = C.artPos.z;
+            mapCtx.fillStyle = '#1a2a1a'; mapCtx.fillRect(0, 0, w, h);
+            mapCtx.strokeStyle = 'rgba(100,160,100,.15)'; mapCtx.lineWidth = 1;
+            for (let i = 0; i <= C.mapSize; i += 20) {
+                const p = i * sc;
+                mapCtx.beginPath(); mapCtx.moveTo(p, 0); mapCtx.lineTo(p, h); mapCtx.stroke();
+                mapCtx.beginPath(); mapCtx.moveTo(0, p); mapCtx.lineTo(w, p); mapCtx.stroke();
+            }
+            mapCtx.fillStyle = '#cc3333';
+            ragdolls.forEach(r => {
+                if (!r.parts.length) return; const b = r.parts[0].body;
+                const mx = (b.position.x - cx + C.mapSize / 2) * sc, my = (b.position.z - cz + C.mapSize / 2) * sc;
+                mapCtx.beginPath(); mapCtx.arc(mx, my, 3, 0, Math.PI * 2); mapCtx.fill();
+            });
+            const ax = (C.artPos.x - cx + C.mapSize / 2) * sc, az = (C.artPos.z - cz + C.mapSize / 2) * sc;
+            mapCtx.fillStyle = '#44cc44'; mapCtx.fillRect(ax - 5, az - 5, 10, 10);
+            const px = (playerBody.position.x - cx + C.mapSize / 2) * sc, pz = (playerBody.position.z - cz + C.mapSize / 2) * sc;
+            mapCtx.fillStyle = '#4488ff'; mapCtx.beginPath(); mapCtx.arc(px, pz, 4, 0, Math.PI * 2); mapCtx.fill();
+        }
+        mapCanvas.addEventListener('click', e => {
+            const rect = mapCanvas.getBoundingClientRect();
+            const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+            const sc = C.mapSize / mapCanvas.width;
+            artTarget = { x: mx * sc - C.mapSize / 2 + C.artPos.x, y: 0, z: my * sc - C.mapSize / 2 + C.artPos.z };
+            closeMap(); startAiming();
+        });
+        function startAiming() {
+            artState = 'aiming'; aimProgress = 0;
+            const dx = artTarget.x - C.artPos.x, dz = artTarget.z - C.artPos.z;
+            targetYaw = Math.atan2(dx, dz);
+            const dist = Math.sqrt(dx * dx + dz * dz);
+            targetElevation = Math.min(Math.atan2(dist * .35, dist), .78);
+        }
+
+        function launchRocket() {
+            const lx = C.artPos.x, ly = 2.8, lz = C.artPos.z;
+            const tx = artTarget.x + (Math.random() - .5) * 4, tz = artTarget.z + (Math.random() - .5) * 4, ty = 0;
+            const dx = tx - lx, dy = ty - ly, dz = tz - lz;
+            const hDist = Math.sqrt(dx * dx + dz * dz);
+            const flightTime = Math.max(2, Math.sqrt(hDist) * .55);
+            const vx = dx / flightTime, vz = dz / flightTime, vy = dy / flightTime + C.gravity * flightTime / 2;
+            const geo = new THREE.CylinderGeometry(.05, .08, .6, 6);
+            const mesh = new THREE.Mesh(geo, M.rocket); mesh.castShadow = true;
+            mesh.position.set(lx, ly, lz); scene.add(mesh);
+            const body = new CANNON.Body({ mass: 3, material: defMat });
+            body.addShape(new CANNON.Sphere(.1));
+            body.position.set(lx, ly, lz); body.velocity.set(vx, vy, vz);
+            body.collisionResponse = false; world.addBody(body);
+            const pair = { mesh, body }; syncPairs.push(pair);
+            const rk = { pair, exploded: false, born: performance.now() }; activeRockets.push(rk);
+            body.addEventListener('collide', function handler() {
+                if (rk.exploded) return; rk.exploded = true;
+                body.removeEventListener('collide', handler);
+                applyExplosion(body.position, C.rocketForce, C.rocketRadius);
+                world.removeBody(body); scene.remove(mesh); geo.dispose();
+                const si = syncPairs.indexOf(pair); if (si !== -1) syncPairs.splice(si, 1);
+                const ri = activeRockets.indexOf(rk); if (ri !== -1) activeRockets.splice(ri, 1);
+            });
+        }
+        function updateRockets() {
+            for (let i = activeRockets.length - 1; i >= 0; i--) {
+                const r = activeRockets[i], v = r.pair.body.velocity;
+                const len = Math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+                if (len > .5) {
+                    const dir = new THREE.Vector3(v.x, v.y, v.z).normalize();
+                    r.pair.mesh.quaternion.copy(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir));
+                }
+                if (!r.exploded && r.pair.body.position.y < .2 && performance.now() - r.born > 500) {
+                    r.exploded = true; applyExplosion(r.pair.body.position, C.rocketForce, C.rocketRadius);
+                    world.removeBody(r.pair.body); scene.remove(r.pair.mesh); r.pair.mesh.geometry.dispose();
+                    const si = syncPairs.indexOf(r.pair); if (si !== -1) syncPairs.splice(si, 1);
+                    activeRockets.splice(i, 1);
+                }
+            }
+        }
+
+        const keys = {};
+        document.addEventListener('keydown', e => {
+            keys[e.code] = true;
+            if (e.code === 'KeyV' && pointerLocked && !mapOpen) { fpsMode = !fpsMode; if (!fpsMode) playerBody.velocity.set(0, 0, 0); document.getElementById('mode-hud').textContent = fpsMode ? 'FPS Mode' : 'FreeCam'; }
+            if (e.code === 'Digit1') { currentWeapon = 1; document.getElementById('weapon-hud').textContent = '1 — Автомат' }
+            if (e.code === 'Digit2') { currentWeapon = 2; document.getElementById('weapon-hud').textContent = '2 — Пушка' }
+            if (e.code === 'KeyG' && !mapOpen) {
+                const d = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+                createRagdoll({ x: camera.position.x + d.x * C.spawnDist, y: camera.position.y + d.y * C.spawnDist + 1.5, z: camera.position.z + d.z * C.spawnDist });
+            }
+            if (e.code === 'KeyE' && fpsMode && !mapOpen) {
+                const dx = playerBody.position.x - C.artPos.x, dz = playerBody.position.z - C.artPos.z;
+                if (Math.sqrt(dx * dx + dz * dz) < C.artInteractDist && artState === 'idle') openMap();
+            }
+            if (e.code === 'Escape' && mapOpen) closeMap();
+        });
+        document.addEventListener('keyup', e => keys[e.code] = false);
+        document.addEventListener('pointerlockchange', () => { pointerLocked = !!document.pointerLockElement; });
+        document.addEventListener('mousemove', e => { if (!pointerLocked) return; yaw -= e.movementX * C.lookSens; pitch -= e.movementY * C.lookSens; pitch = Math.max(-1.5, Math.min(1.5, pitch)); });
+        renderer.domElement.addEventListener('click', () => { if (!pointerLocked && !mapOpen) renderer.domElement.requestPointerLock(); });
+        document.addEventListener('mousedown', e => { if (!pointerLocked || mapOpen) return; if (e.button === 0) mouseDown = true; if (e.button === 2) explodeAtCrosshair(); });
+        document.addEventListener('mouseup', e => { if (e.button === 0) mouseDown = false });
+        document.addEventListener('contextmenu', e => e.preventDefault());
+
+        let lastTime = performance.now();
+        function animate() {
+            requestAnimationFrame(animate);
+            const now = performance.now();
+            const dt = Math.min((now - lastTime) / 1000, .05);
+            lastTime = now;
+            if (!mapOpen) {
+                world.step(1 / 60, dt, 3);
+                if (fpsMode) { updatePlayerFPS(dt); updateCameraFPS() } else updateCameraFly(dt);
+                if (mouseDown && pointerLocked) {
+                    if (currentWeapon === 1 && now - lastShotTime > C.rifleRate) { fireRifle(); lastShotTime = now }
+                    else if (currentWeapon === 2 && now - lastShotTime > 300) { fireCannon(); lastShotTime = now }
+                }
+                for (const { mesh, body } of syncPairs) { mesh.position.copy(body.position); mesh.quaternion.copy(body.quaternion) }
+                updateArtillery(dt, now);
+                updateRockets();
+                for (let i = projectiles.length - 1; i >= 0; i--)if (now - projectiles[i].born > C.projLife * 1000) removeProj(projectiles[i].pair);
+                if (fpsMode && artState === 'idle') {
+                    const dx = playerBody.position.x - C.artPos.x, dz = playerBody.position.z - C.artPos.z;
+                    document.getElementById('interact-prompt').style.display = Math.sqrt(dx * dx + dz * dz) < C.artInteractDist ? 'block' : 'none';
+                } else document.getElementById('interact-prompt').style.display = 'none';
+            }
+            renderer.render(scene, camera);
+        }
+        animate();
+        window.addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight) });
+    </script>
+</body>
+
+</html>
